@@ -1,0 +1,5 @@
+.venv/
+__pycache__/
+out/
+# CUDA binary Isaac Sim drops in the working directory
+ucode.elf
