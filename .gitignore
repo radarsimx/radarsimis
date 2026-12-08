@@ -1,4 +1,6 @@
 .venv/
+# Compiled RadarSimPy module, copied in by scripts/setup_radarsimpy.py
+/radarsimpy
 __pycache__/
 out/
 # CUDA binary Isaac Sim drops in the working directory

@@ -1,11 +1,17 @@
 """Shared radar configuration, Isaac Sim scene setup and plotting for the demos."""
 
 import os
+import sys
 from pathlib import Path
 
 import numpy as np
 
-OUT_DIR = Path(__file__).resolve().parent.parent / "out"
+PROJECT = Path(__file__).resolve().parent.parent
+OUT_DIR = PROJECT / "out"
+
+# The compiled RadarSimPy module lives in the project folder as radarsimpy/
+# (see scripts/setup_radarsimpy.py), so put the project folder on the path.
+sys.path.insert(0, str(PROJECT))
 
 # 77 GHz FMCW: 1 GHz sweep (0.15 m range bins), 75 m max range,
 # 128 chirps at 60 us (about +/-16 m/s unambiguous velocity).
@@ -15,6 +21,10 @@ CHIRP_TIME = 50e-6
 PRP = 60e-6
 PULSES = 128
 FS = 10e6
+WAVEFORM = {
+    "fc": FC, "bandwidth": BANDWIDTH, "chirp_time": CHIRP_TIME,
+    "prp": PRP, "pulses": PULSES, "fs": FS,
+}
 
 # Car: starts 30 m in front of the radar, drives towards it at 5 m/s while
 # yawing at 10 deg/s. Gravity is off so it keeps a constant velocity.
@@ -24,21 +34,26 @@ CAR_YAW_RATE_DEG = 10.0
 CAR_LENGTH = 4.0
 
 
-def make_radar_config():
-    """Transmitter and receiver: 1 Tx, 4 Rx at half-wavelength spacing"""
+def make_radar_config(waveform=None):
+    """
+    Transmitter and receiver: 1 Tx, 4 Rx at half-wavelength spacing
+
+    :param dict waveform: FMCW parameters, keys as in ``WAVEFORM`` (the default)
+    """
     from radarsimpy import Receiver, Transmitter
 
-    wavelength = 3e8 / FC
+    w = waveform or WAVEFORM
+    wavelength = 3e8 / w["fc"]
     tx = Transmitter(
-        f=[FC - BANDWIDTH / 2, FC + BANDWIDTH / 2],
-        t=CHIRP_TIME,
+        f=[w["fc"] - w["bandwidth"] / 2, w["fc"] + w["bandwidth"] / 2],
+        t=w["chirp_time"],
         tx_power=15,
-        prp=PRP,
-        pulses=PULSES,
+        prp=w["prp"],
+        pulses=w["pulses"],
         channels=[{"location": (0, 0, 0)}],
     )
     rx = Receiver(
-        fs=FS,
+        fs=w["fs"],
         noise_figure=8,
         rf_gain=20,
         load_resistor=500,
@@ -46,6 +61,15 @@ def make_radar_config():
         channels=[{"location": (0, wavelength / 2 * idx, 0)} for idx in range(4)],
     )
     return tx, rx
+
+
+def require_radarsimpy():
+    """Stop unless the RadarSimPy module has been set up in the project"""
+    if not (PROJECT / "radarsimpy" / "__init__.py").is_file():
+        raise SystemExit(
+            f"No RadarSimPy module in {PROJECT}. Set it up first:\n"
+            "  uv run python scripts/setup_radarsimpy.py /path/to/radarsimpy"
+        )
 
 
 def require_eula():
@@ -134,13 +158,22 @@ def add_viewport_visuals(stage):
     return camera_path
 
 
-def use_viewport_camera(camera_path):
-    """Show the scene through the given camera in the active viewport"""
+def use_viewport_camera(camera_path, hide_guides=False):
+    """
+    Show the scene through the given camera in the active viewport, optionally
+    without the editor's grid and world axes
+    """
+    import carb.settings
     from omni.kit.viewport.utility import get_active_viewport
 
     viewport = get_active_viewport()
-    if viewport is not None:
-        viewport.camera_path = camera_path
+    if viewport is None:
+        return
+    viewport.camera_path = camera_path
+    if hide_guides:
+        settings = carb.settings.get_settings()
+        for guide in ("grid", "axis"):
+            settings.set(f"/persistent/app/viewport/{viewport.id}/guide/{guide}/visible", False)
 
 
 def range_doppler(baseband):
@@ -155,41 +188,54 @@ def range_doppler(baseband):
     return 20 * np.log10(np.sum(np.abs(rd), axis=0) + 1e-12)
 
 
-def axes(n_pulses, n_samples):
-    """Range (m) and radial velocity (m/s) axes of the range-Doppler map"""
+def axes(n_pulses, n_samples, waveform=None):
+    """Range (m) and radial velocity (m/s, positive = receding) axes of the range-Doppler map"""
+    w = waveform or WAVEFORM
     c = 3e8
-    range_axis = np.arange(n_samples) * c * FS * CHIRP_TIME / (2 * BANDWIDTH * n_samples)
-    wavelength = c / FC
+    range_axis = (
+        np.arange(n_samples) * c * w["fs"] * w["chirp_time"] / (2 * w["bandwidth"] * n_samples)
+    )
+    wavelength = c / w["fc"]
     velocity_axis = np.linspace(
-        -wavelength / (4 * PRP), wavelength / (4 * PRP), n_pulses, endpoint=False
+        -wavelength / (4 * w["prp"]), wavelength / (4 * w["prp"]), n_pulses, endpoint=False
     )
     return range_axis, velocity_axis
 
 
-def peak(rd_db):
+def peak(rd_db, waveform=None):
     """Range (m) and radial velocity (m/s) of the strongest cell"""
     n_pulses, n_samples = rd_db.shape
-    range_axis, velocity_axis = axes(n_pulses, n_samples)
+    range_axis, velocity_axis = axes(n_pulses, n_samples, waveform)
     d_idx, r_idx = np.unravel_index(np.argmax(rd_db), rd_db.shape)
     return float(range_axis[r_idx]), float(velocity_axis[d_idx])
 
 
-def save_plot(rd_db, title, path):
-    """Save the range-Doppler map as a PNG"""
+def save_plot(rd_db, title, path, waveform=None, max_range=40.0, markers=None):
+    """
+    Save the range-Doppler map as a PNG
+
+    :param markers: Optional ``[(label, range_m, velocity_m_s), ...]`` drawn
+        as ground-truth markers
+    """
     import matplotlib
 
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
     n_pulses, n_samples = rd_db.shape
-    range_axis, velocity_axis = axes(n_pulses, n_samples)
+    range_axis, velocity_axis = axes(n_pulses, n_samples, waveform)
     fig, ax = plt.subplots(figsize=(7, 4.5))
     mesh = ax.pcolormesh(
         range_axis, velocity_axis, rd_db, vmin=rd_db.max() - 60, vmax=rd_db.max(), shading="auto"
     )
-    ax.set_xlim(0, 40)
+    for label, rng, vel in markers or ():
+        ax.plot(rng, vel, marker="o", markersize=12, markerfacecolor="none",
+                markeredgecolor="white", markeredgewidth=1.2)
+        ax.annotate(label, (rng, vel), xytext=(8, 8), textcoords="offset points",
+                    color="white", fontsize=8)
+    ax.set_xlim(0, max_range)
     ax.set_xlabel("Range (m)")
-    ax.set_ylabel("Radial velocity (m/s)")
+    ax.set_ylabel("Radial velocity (m/s, + receding)")
     ax.set_title(title)
     fig.colorbar(mesh, label="dB")
     fig.tight_layout()

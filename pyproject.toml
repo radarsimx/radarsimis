@@ -1,13 +1,14 @@
 [project]
 name = "radarsimis"
 version = "0.1.0"
-description = "Isaac Sim workspace"
+description = "RadarSimPy examples for NVIDIA Isaac Sim"
 requires-python = "==3.12.*"
 dependencies = [
     "torch==2.11.0",
     "isaacsim[all,extscache]==6.2.0.0",
-    # RadarSimPy runtime dependencies (RadarSimPy itself is linked in from a
-    # local build by scripts/link_radarsimpy.py) and the demos' plotting.
+    # RadarSimPy runtime dependencies (the compiled RadarSimPy module itself is
+    # copied into radarsimpy/ by scripts/setup_radarsimpy.py) and the demos'
+    # plotting.
     "scipy",
     "trimesh",
     "matplotlib",
